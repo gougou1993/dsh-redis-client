@@ -1,0 +1,79 @@
+name: Publish npm & GitHub Release
+
+# Trigger: pushing a version tag (e.g. v1.1.6). The workflow reads the version
+# from package.json, skips publishing if it already exists on npm, so an
+# ordinary source push is safe. The tag itself becomes the GitHub Release tag.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to create Git tags and GitHub Releases
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Read package version
+        id: pkg
+        run: |
+          echo "name=$(node -p "require('./package.json').name")" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Skip if version already on npm
+        id: npm_check
+        run: |
+          NAME="${{ steps.pkg.outputs.name }}"
+          VER="${{ steps.pkg.outputs.version }}"
+          if npm view "$NAME@$VER" version >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Skipped publish::$NAME@$VER already exists on npm"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish to npm
+        if: steps.npm_check.outputs.exists == 'false'
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Build tarball
+        id: pack
+        if: steps.npm_check.outputs.exists == 'false'
+        run: |
+          TARBALL=$(npm pack --silent)
+          echo "file=$TARBALL" >> "$GITHUB_OUTPUT"
+          echo "Created tarball: $TARBALL"
+          ls -lh "$TARBALL"
+
+      - name: Create GitHub Release
+        if: steps.npm_check.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v3.0.5
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: ${{ steps.pack.outputs.file }}
+          body: |
+            ## ${{ steps.pkg.outputs.name }} v${{ steps.pkg.outputs.version }}
+
+            Published to npm: `npm install ${{ steps.pkg.outputs.name }}@${{ steps.pkg.outputs.version }}`
+
+            Tarball attached below for offline install:
+            `npm install -g ${{ steps.pack.outputs.file }}`
+
+            Auto-generated from the pushed version tag.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
