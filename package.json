@@ -1,6 +1,6 @@
 {
   "name": "@oakzhong/dsh-redis-client",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "private": false,
   "publishConfig": {
     "access": "public"
@@ -15,7 +15,7 @@
   "bugs": {
     "url": "https://github.com/gougou1993/dsh-redis-client/issues"
   },
-  "icon": "icon.svg",
+  "icon": "./icon.svg",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

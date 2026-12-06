@@ -101,4 +101,4 @@ dsh-redis-client/
 - The left column can be collapsed/expanded as a whole: click the «/» button in the header; the remaining columns expand to fill the width.
 
 ## Publishing (GitHub Actions)
-Pushing a version tag (e.g. `v1.2.6`) reads the version from `package.json`; if not yet on npm it publishes with `npm publish --access public` and creates a GitHub Release from that tag (auto-generated notes, with a `.tgz` tarball from `npm pack`). Already-published versions are skipped. Requires a repo Secret `NPM_TOKEN`; `GITHUB_TOKEN` is provided automatically.
+Pushing a version tag (e.g. `v1.2.7`) reads the version from `package.json`; if not yet on npm it publishes with `npm publish --access public` and creates a GitHub Release from that tag (auto-generated notes, with a `.tgz` tarball from `npm pack`). Already-published versions are skipped. Requires a repo Secret `NPM_TOKEN`; `GITHUB_TOKEN` is provided automatically.
