@@ -1,12 +1,21 @@
 {
   "name": "@oakzhong/dsh-redis-client",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "private": false,
   "publishConfig": {
     "access": "public"
   },
   "type": "module",
   "description": "A Redis client with connection management and data browsing, using redis-cli.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gougou1993/dsh-redis-client.git"
+  },
+  "homepage": "https://github.com/gougou1993/dsh-redis-client#readme",
+  "bugs": {
+    "url": "https://github.com/gougou1993/dsh-redis-client/issues"
+  },
+  "icon": "icon.svg",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -48,5 +57,8 @@
     "deepseek",
     "Redis"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "engines": {
+    "dsh": "^0.2.3-alpha.3"
+  }
 }
