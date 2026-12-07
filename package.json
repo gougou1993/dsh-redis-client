@@ -1,6 +1,6 @@
 {
   "name": "@oakzhong/dsh-redis-client",
-  "version": "1.2.9",
+  "version": "1.2.10",
   "private": false,
   "publishConfig": {
     "access": "public"
@@ -34,7 +34,7 @@
     "README.zh.md",
     "package.json",
     "screenshots.json",
-    "assets/*.png" 
+    "assets/*.png"
   ],
   "dsh": {
     "manifestVersion": 1,
@@ -61,6 +61,6 @@
   ],
   "license": "MIT",
   "engines": {
-    "dsh": ">=0.2.0-rc.1"
+    "dsh": "^0.2.3-alpha.3"
   }
 }
