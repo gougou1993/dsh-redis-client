@@ -1,6 +1,6 @@
 {
   "name": "@oakzhong/dsh-redis-client",
-  "version": "1.2.12",
+  "version": "1.2.13",
   "private": false,
   "publishConfig": {
     "access": "public"
@@ -32,6 +32,7 @@
     "icon.png",
     "README.md",
     "README.zh.md",
+    "README.en.md",
     "package.json",
     "screenshots.json",
     "assets/*.png"

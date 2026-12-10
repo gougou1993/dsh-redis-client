@@ -1,104 +1,104 @@
-# Redis Client (dsh-redis-client)
+# Redis 客户端（dsh-redis-client）
 
-A Redis management plugin for DSH (DeepSeek Harness). It provides a left-sidebar entry for managing multiple Redis connections, browsing keys and values, and running commands. Redis interaction uses the pure-JavaScript `ioredis` client over the wire — **no `redis-cli` install required**, and it works the same on Windows, macOS and Linux.
+一款运行在 DSH（DeepSeek Harness）中的 Redis 管理插件。左侧栏提供入口，可管理多个 Redis 连接、浏览键值、执行命令。Redis 交互使用纯 JavaScript 的 `ioredis` 直连协议——**不需要安装 `redis-cli`**，在 Windows、macOS、Linux 上表现一致。
 
-## Plugin Info
+## 插件信息
 
-- **Package**: `@oakzhong/dsh-redis-client`
-- **Version**: 1.2.4
-- **Entry**: left sidebar panel "Redis client" (slot id `redis-client`)
-- **Type**: Host + Client two-half Cordis bundle
+- **包名**：`@oakzhong/dsh-redis-client`
+- **版本**：1.2.4
+- **入口**：左侧栏面板「Redis 客户端」（slot id `redis-client`）
+- **类型**：Host + Client 双半部 Cordis bundle
 
-## Tech Stack
+## 使用技术
 
-| Layer | Technology |
+| 层面 | 技术 |
 |---|---|
-| Plugin framework | DSH Cordis bundle (`cordis.patch.yml` inserts the Loader line) |
-| Module format | ESM (`"type": "module"`) |
-| Host half | ESM `apply(ctx)`, registers 7 API routes via `ctx.connection.fetch.register` |
-| Client half | `window.__ModuleLoader__` registration, React without JSX (`React.createElement`) |
-| Redis interaction | `ioredis` (pure JavaScript RESP client); one pooled connection per `host:port:db:user`, commands sent over the wire without spawning any external process |
-| Connection config | Stored in browser `localStorage` (`dsh-redis-client.connections.v1`, `dsh-redis-client.active.v1`); nothing persisted on the Host |
-| UI styling | Injected `<style>` using DSH theme tokens |
-| Internationalization | `ctx.locale.register` / `bind`, zh / en dictionaries |
+| 插件框架 | DSH Cordis bundle（`cordis.patch.yml` 插入 Loader 行） |
+| 模块格式 | ESM（`"type": "module"`） |
+| Host 半部 | ESM `apply(ctx)`，通过 `ctx.connection.fetch.register` 注册 7 条 API 路由 |
+| Client 半部 | `window.__ModuleLoader__` 注册，React 无 JSX（`React.createElement`） |
+| Redis 交互 | 使用 `ioredis`（纯 JavaScript RESP 客户端）；按 `host:port:db:user` 复用连接，命令直连发送，不启动任何外部进程 |
+| 连接配置 | 保存在浏览器 `localStorage`（`dsh-redis-client.connections.v1` / `dsh-redis-client.active.v1`），Host 侧不持久化 |
+| UI 样式 | 组件内注入 `<style>`，使用 DSH 主题 token |
+| 国际化 | `ctx.locale.register` / `bind`，中英双语（zh / en）字典 |
 
-## Features
+## 功能
 
-### 1. Connection management
-- Create, edit, and delete multiple Redis connections
-- Fields: name, host, port, password, username (optional), database index, **group**
-- **Grouping**: connections are listed under collapsible group headers (count shown per group); a blank group renders as "Ungrouped"; the form offers existing group names for reuse, and a control collapses/expands all groups at once
-- Test connection via PING; the result is shown inline — **green for success, red for failure** — for quick scanning
-- Connection actions are laid out two per row: New/Test on the first row, Export/Import on the second
-- Connections persist in localStorage across refreshes
-- **Password storage**: passwords are stored in the DSH credential store (`$DSH_HOME/.credentials.yaml`), never in browser `localStorage` and never returned to the UI; connections only carry a `hasPassword` flag
-- **Export**: download all connections as a JSON file (`redis-connections.json`); **passwords are excluded by default**, so shared files are safe to hand to others who will supply their own password
-- **Deleting a connection also deletes its stored password**; if the credential store cannot be cleared the delete is aborted with an error, so no orphaned secret is left behind
-- **Prune orphaned passwords**: removes any `REDIS_CONN_*` entry whose connection no longer exists
-- **Import**: load connections from a JSON file; entries are appended with regenerated ids after confirmation, and any password present in the file is moved into the credential store instead of being kept in the browser
+### 1. 连接管理
+- 新建 / 编辑 / 删除多个 Redis 连接
+- 配置项：名称、主机、端口、密码、用户名（可选）、数据库索引、**分组**
+- **分组管理**：连接按分组折叠展示（每组显示数量）；分组名为空归入「未分组」；表单提供已有分组名可选，并有「全部折叠 / 全部展开」快捷操作
+- 通过 PING 测试连接，结果内联显示——**成功绿色、失败红色**，便于快速判断
+- 连接操作按钮两两一行：第一行「新建 / 测试连接」，第二行「导出 / 导入」
+- 连接配置保存在 localStorage，刷新不丢失
+- **密码存储**：密码保存在 DSH 凭证库（`$DSH_HOME/.credentials.yaml`），不写入浏览器 `localStorage`，也不回显到界面；连接本身只带 `hasPassword` 标记
+- **导出**：将所有连接下载为 JSON 文件（`redis-connections.json`），**默认不含密码**，适合分享给他人在各自环境填写密码后使用
+- **删除连接会同时删除其密码**；若凭证库清理失败则中止删除并报错，不会留下孤立密码
+- **清理孤立密码**：移除已不存在的连接所对应的 `REDIS_CONN_*` 记录
+- **导入**：从 JSON 文件加载连接，确认后追加到现有列表（重新生成 id 避免冲突）；文件中若含密码会转存到凭证库，不留在浏览器
 
-### 2. Databases & key browsing
-- Read keyspace info for all 16 databases via `INFO keyspace`
-- Scan keys by pattern using cursor-based `SCAN ... MATCH ... COUNT 500` (capped at 10000 keys per query)
-- Display key type, TTL, and value for each key
+### 2. 数据库与键浏览
+- 通过 `INFO keyspace` 读取全部 16 个数据库的 keyspace 信息
+- 基于游标的 `SCAN ... MATCH ... COUNT 500` 按模式扫描键（单次最多 10000 个键）
+- 展示每个键的类型、TTL 与值
 
-### 3. Key value reading
-- Read values by type: string (`GET`), hash (`HGETALL`), list (`LRANGE 0 199`), set (`SMEMBERS`), zset (`ZRANGE 0 199 WITHSCORES`)
-- TTL in seconds, or "permanent" when no expiry is set
+### 3. 键值读取
+- 按类型读取值：string（`GET`）、hash（`HGETALL`）、list（`LRANGE 0 199`）、set（`SMEMBERS`）、zset（`ZRANGE 0 199 WITHSCORES`）
+- TTL 以秒显示，未设置过期时显示「永久」
 
-### 4. Key operations
-- Delete keys via `DEL` (with confirmation)
-- Set expiry via `EXPIRE` (seconds); `-1` uses `PERSIST` to make a key permanent
+### 4. 键值操作
+- 删除键（`DEL`，带确认）
+- 设置过期时间（`EXPIRE`，秒数）；`-1` 使用 `PERSIST` 设为永久
 
-### 5. Command line
-- Run arbitrary Redis commands and show raw stdout output (plus stderr warnings)
-- Quote-aware command tokenization
-- Quick-command hints: `GET key`, `SET key val`, `DBSIZE`, `INFO`
+### 5. 命令行
+- 执行任意 Redis 命令，显示原始 stdout 输出（以及 stderr 警告）
+- 支持引号感知的命令分词
+- 常用命令提示：`GET key`、`SET key val`、`DBSIZE`、`INFO`
 
-### Host API routes
+### Host API 路由
 
-All routes are prefixed with `/api/dsh-redis-client/`:
+所有路由前缀为 `/api/dsh-redis-client/`：
 
-| Route | Method | Description |
+| 路由 | 方法 | 说明 |
 |---|---|---|
-| `ping` | POST | Test connection (PING) |
-| `dbs` | POST | Read keyspace info for the 16 databases |
-| `keys` | POST | Scan keys (supports pattern) |
-| `get` | POST | Read a key's value (by type) |
-| `delete` | POST | Delete keys |
-| `expire` | POST | Set a key's TTL |
-| `command` | POST | Run an arbitrary Redis command |
+| `ping` | POST | 测试连接（PING） |
+| `dbs` | POST | 读取 16 个数据库的 keyspace 信息 |
+| `keys` | POST | 扫描键（支持 pattern） |
+| `get` | POST | 读取键值（按类型） |
+| `delete` | POST | 删除键 |
+| `expire` | POST | 设置键的 TTL |
+| `command` | POST | 执行任意 Redis 命令 |
 
-## Directory Structure
+## 目录结构
 
 ```
 dsh-redis-client/
-├── package.json          # Manifest (scoped package), bundle config, client inject declaration
-├── cordis.patch.yml      # Loader insertion line
-├── index.js              # Host half: routes over ioredis (no redis-cli needed)
-├── client.js             # Client half: connection management, key browsing, command line, styles
+├── package.json          # 清单（命名空间包）、bundle 配置、client 注入声明
+├── cordis.patch.yml      # Loader 插入行
+├── index.js              # Host 半部：基于 ioredis 的路由（无需 redis-cli）
+├── client.js             # Client 半部：连接管理、键浏览、命令行、样式
 ├── locale/
-│   ├── zh.json           # Chinese display metadata
-│   └── en.json           # English display metadata
-├── icon.svg              # Plugin icon
-├── README.md             # English documentation
-└── README.zh.md          # Chinese documentation
+│   ├── zh.json           # 中文显示元信息
+│   └── en.json           # 英文显示元信息
+├── icon.svg              # 插件图标
+├── README.md             # 英文文档
+└── README.zh.md          # 中文文档
 ```
 
-## Installation & Usage
+## 安装与使用
 
-1. Make sure `redis-cli` is available on the Host (set `REDIS_CLI_PATH` or have `redis-cli` on PATH) and the target Redis server is reachable.
-2. Install the bundle through the plugin manager (`install_bundle` pointing at this directory).
-3. Click "Redis client" in the left sidebar.
-4. Create a connection and test it; once connected, scan keys, inspect values, and run commands.
-5. After changing Host-side code, disable → enable the plugin to reload routes (`unlag_refresh` only refreshes the front end).
+1. 无需安装 `redis-cli`：插件内置 `ioredis`，只要目标 Redis 服务网络可达即可。
+2. 通过插件管理器安装该 bundle（`install_bundle` 指向本目录）。
+3. 在左侧栏点击「Redis 客户端」。
+4. 新建连接并测试，成功后即可扫描键、查看值、执行命令。
+5. Host 侧代码修改后需 disable → enable 插件以重载路由（`unlag_refresh` 只刷新前端）。
 
-### Server information
-- Click **Server info** next to **Test connection** to fetch and display live Redis `INFO` statistics.
-- Shows: Redis version, running mode, OS / architecture, process ID, port, uptime, connected clients, used / peak memory, key count (DB0), total commands processed, and cache hit rate.
-- Click **Hide info** to collapse the panel; switching connections clears it automatically.
-- Connection action buttons use a uniform 2-column grid (equal size, aligned); click **Hide info** again to close the panel.
-- The left column can be collapsed/expanded as a whole: click the «/» button in the header; the remaining columns expand to fill the width.
+### 服务器信息
+- 点击「测试连接」旁的**服务器信息**按钮，获取并展示 Redis `INFO` 实时统计。
+- 展示：Redis 版本、运行模式、操作系统/架构、进程 ID、端口、运行时间、已连接客户端数、已用/峰值内存、键数量（DB0）、已处理命令总数、缓存命中率。
+- 点击「收起信息」可折叠面板；切换连接时会自动清空。
+- 连接操作按钮统一为 2 列网格布局，大小一致、对齐排列；再次点击「收起信息」可关闭信息面板。
+- 左侧栏可整体收起/展开：点击标题区的 «/» 按钮，收起后其余区域自动占满宽度。
 
-## Publishing (GitHub Actions)
-Pushing a version tag (e.g. `v1.2.7`) reads the version from `package.json`; if not yet on npm it publishes with `npm publish --access public` and creates a GitHub Release from that tag (auto-generated notes, with a `.tgz` tarball from `npm pack`). Already-published versions are skipped. Requires a repo Secret `NPM_TOKEN`; `GITHUB_TOKEN` is provided automatically.
+## 发布（GitHub Actions）
+推送版本 tag（如 `v1.2.7`）时自动读取 `package.json` 版本，若 npm 上不存在则发布到 npm（`npm publish --access public`）并用该 tag 创建 GitHub Release（自动生成 Release Notes，附带 `npm pack` 生成的 .tgz 离线安装包）。已发布版本跳过，避免重复。需在仓库 Secrets 配置 `NPM_TOKEN`；`GITHUB_TOKEN` 由 Actions 自动提供。
