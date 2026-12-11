@@ -6,9 +6,13 @@
  * Client; passwords never leave the Host (they live in the DSH credential store).
  */
 import Redis from 'ioredis'
+import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { homedir } from 'node:os'
 
 export const name = 'dsh-redis-client'
-export const inject = ['connection', 'credentials']
+export const inject = ['connection', 'credentials', 'tools']
 
 const API = '/api/dsh-redis-client'
 const CONNECT_TIMEOUT = 8000
@@ -200,7 +204,162 @@ function parseLine(line) {
   return out
 }
 
+
+
+// --- shared read-only operations: used by both /api routes and agent tools ---
+async function doPing(ctx, cfg) {
+  const reply = await run(cfg, 'PING')
+  const text = toText(reply).trim()
+  return { ok: /PONG/i.test(text), raw: text }
+}
+async function doInfo(ctx, cfg) {
+  const raw = toText(await run(cfg, 'INFO'))
+  const fields = {}
+  let section = ''
+  for (const line of raw.split('\n')) {
+    const clean = line.replace(/\r$/, '')
+    if (!clean) continue
+    if (clean.startsWith('#')) { section = clean.replace(/^#+\s*/, '').trim(); continue }
+    const idx = clean.indexOf(':')
+    if (idx < 0) continue
+    const key = clean.slice(0, idx)
+    const value = clean.slice(idx + 1)
+    fields[key] = value
+    if (section) fields[section + '.' + key] = value
+  }
+  const uptimeSec = Number(fields.uptime_in_seconds || 0)
+  const days = Math.floor(uptimeSec / 86400)
+  const hours = Math.floor((uptimeSec % 86400) / 3600)
+  const minutes = Math.floor((uptimeSec % 3600) / 60)
+  const uptime = [days ? days + 'd' : '', hours ? hours + 'h' : '', minutes + 'm'].filter(Boolean).join(' ') || (uptimeSec + 's')
+  const hits = Number(fields.keyspace_hits || 0)
+  const misses = Number(fields.keyspace_misses || 0)
+  const total = hits + misses
+  const hitRate = total ? (hits / total * 100).toFixed(1) + '%' : '-'
+  return {
+    version: fields.redis_version || '-', mode: fields.redis_mode || 'standalone',
+    os: fields.os || '-', arch: fields.process_arch || '-', processId: fields.process_id || '-',
+    port: fields.tcp_port || '-', uptime, uptimeSec, clients: fields.connected_clients || '-',
+    memoryUsed: fields.used_memory_human || '-', memoryPeak: fields.used_memory_peak_human || '-',
+    keys: fields.db0 ? (fields.db0.match(/keys=(\d+)/) || [])[1] || '0' : '0',
+    totalCommands: fields.total_commands_processed || '-', hittingRate: hitRate,
+  }
+}
+async function doKeys(ctx, cfg, pattern) {
+  const patternStr = typeof pattern === 'string' && pattern ? pattern : '*'
+  const client = await getClient(cfg)
+  const keys = []
+  let cursor = '0'
+  const limit = 10000
+  do {
+    let reply
+    try { reply = await client.scan(cursor, 'MATCH', patternStr, 'COUNT', 500) }
+    catch (error) { throw translateError(error) }
+    cursor = String(reply[0])
+    for (const k of (reply[1] || [])) keys.push(toText(k))
+    if (keys.length >= limit) break
+  } while (cursor !== '0')
+  const unique = Array.from(new Set(keys)).sort()
+  return { keys: unique, total: unique.length, pattern: patternStr }
+}
+async function doGet(ctx, cfg, key) {
+  if (typeof key !== 'string' || !key) throw new RedisError('缺少键名。')
+  const type = toText(await run(cfg, 'TYPE', key)).trim() || 'none'
+  if (type === 'none') return { key, type: 'none', value: null, ttl: -2 }
+  const ttl = Number(await run(cfg, 'TTL', key))
+  let value = null
+  if (type === 'string') value = toText(await run(cfg, 'GET', key))
+  else if (type === 'hash') value = toPairs(await run(cfg, 'HGETALL', key))
+  else if (type === 'list') value = toLines(await run(cfg, 'LRANGE', key, 0, 199))
+  else if (type === 'set') value = toLines(await run(cfg, 'SMEMBERS', key))
+  else if (type === 'zset') value = toPairs(await run(cfg, 'ZRANGE', key, 0, 199, 'WITHSCORES'))
+  else value = '(unsupported type)'
+  return { key, type, ttl, value }
+}
+function summarizeTool(name, data) {
+  if (name === 'ping') return data.ok ? 'PONG — connection OK' : 'PING failed: ' + data.raw
+  if (name === 'info') return `Redis ${data.version} (${data.mode}) | uptime ${data.uptime} | clients ${data.clients} | keys ${data.keys} | memory ${data.memoryUsed} | hit ${data.hittingRate}`
+  if (name === 'keys') return `${data.total} key(s) matching ${data.pattern}:\n` + (data.keys.slice(0, 100).join('\n') || '(none)')
+  if (name === 'get') return `[${data.key}] type=${data.type} ttl=${data.ttl}s\nvalue: ${typeof data.value === 'string' ? data.value.slice(0, 1500) : JSON.stringify(data.value)}`
+  return JSON.stringify(data)
+}
+
+// --- Host connection store: connections live in a Host JSON file so agent
+// tools and slash commands can resolve them. Passwords stay in the credential
+// store (never in this file). ---
+function connStorePath() {
+  return join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'storages', 'dsh-redis-client.json')
+}
+function normalizeConns(raw) {
+  return (Array.isArray(raw) ? raw : []).filter((c) => c && typeof c === 'object').map((c) => ({
+    id: typeof c.id === 'string' ? c.id : 'c-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
+    name: typeof c.name === 'string' ? c.name : (typeof c.host === 'string' ? c.host : 'unnamed'),
+    host: typeof c.host === 'string' ? c.host : '127.0.0.1',
+    port: Number(c.port) || 6379,
+    db: Number(c.db) || 0,
+    username: typeof c.username === 'string' ? c.username : '',
+    group: typeof c.group === 'string' ? c.group : '',
+    hasPassword: Boolean(c.hasPassword || c.password),
+    // Keep legacy plaintext password only so the Client can migrate it to the
+    // credential store; it is stripped from the browser once migrated.
+    ...(typeof c.password === 'string' && c.password ? { password: c.password } : {}),
+    tls: Boolean(c.tls),
+  }))
+}
+let connLoadPromise = null
+async function loadConnStore() {
+  if (connLoadPromise) { await connLoadPromise; connLoadPromise = null }
+  const p = connStorePath()
+  if (!existsSync(p)) return { connections: [], activeId: '' }
+  try {
+    const d = JSON.parse(await readFile(p, 'utf8'))
+    return { connections: normalizeConns(d.connections), activeId: typeof d.activeId === 'string' ? d.activeId : '' }
+  } catch (_) { return { connections: [], activeId: '' } }
+}
+async function saveConnStore(connections, activeId) {
+  const p = connStorePath()
+  await mkdir(dirname(p), { recursive: true })
+  const tmp = p + '.tmp-' + process.pid
+  await writeFile(tmp, JSON.stringify({ version: 1, connections: normalizeConns(connections), activeId }, null, 2), 'utf8')
+  await rename(tmp, p)
+}
+async function migrateLegacyConns() {
+  const p = connStorePath()
+  if (existsSync(p)) return
+  try {
+    const profileDir = process.env.DSH_PROFILE_DIR || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'profiles', process.env.DSH_PROFILE || 'desktop')
+    const file = join(profileDir, 'desktop-storage.json')
+    if (!existsSync(file)) return
+    const store = JSON.parse(await readFile(file, 'utf8'))
+    const raw = store['dsh-redis-client.connections.v1']
+    const rawActive = store['dsh-redis-client.active.v1']
+    if (!raw) return
+    const conns = normalizeConns(typeof raw === 'string' ? JSON.parse(raw) : raw)
+    if (conns.length) await saveConnStore(conns, typeof rawActive === 'string' ? rawActive : '')
+  } catch (_) { /* retry next load */ }
+}
+
+// Resolve a connection by name or id (exact, then keyword), or the active one.
+async function resolveConn(ctx, arg) {
+  const { connections, activeId } = await loadConnStore()
+  if (!connections.length) throw new RedisError('没有可用的 Redis 连接，请先在面板中添加。', 404)
+  const key = String(arg || '').trim()
+  let found = null
+  if (key) {
+    found = connections.find((c) => c.id === key || c.name === key)
+    if (!found) {
+      const q = key.toLowerCase()
+      found = connections.find((c) => (c.name || '').toLowerCase().includes(q))
+    }
+    if (!found) throw new RedisError(`找不到连接「${key}」。`, 404)
+  } else {
+    found = connections.find((c) => c.id === activeId) || connections[0]
+  }
+  return await withStoredPassword(ctx, found)
+}
+
 export function apply(ctx) {
+  connLoadPromise = migrateLegacyConns()
   ctx.effect(() => {
     const disposers = []
     const register = (entry) => {
@@ -212,14 +371,33 @@ export function apply(ctx) {
       }
     }
 
+    // Connection config (Host JSON). Passwords are NOT stored here.
+    register(route('connections', ['POST'], async (request) => {
+      try {
+        const body = await readBody(request)
+        if (Array.isArray(body.connections)) {
+          const store = await loadConnStore()
+          await saveConnStore(normalizeConns(body.connections), body.activeId !== undefined ? body.activeId : store.activeId)
+          return json({ ok: true, count: normalizeConns(body.connections).length })
+        }
+        return json(await loadConnStore())
+      } catch (error) { return failure(error, '连接配置读写失败。') }
+    }))
+    register(route('active', ['POST'], async (request) => {
+      try {
+        const body = await readBody(request)
+        const store = await loadConnStore()
+        const activeId = typeof body.activeId === 'string' ? body.activeId : ''
+        await saveConnStore(store.connections, activeId)
+        return json({ ok: true, activeId })
+      } catch (error) { return failure(error, '激活连接失败。') }
+    }))
+
     // Test connection: PING.
     register(route('ping', ['POST'], async (request) => {
       try {
         const body = await readBody(request)
-        const cfg = await withStoredPassword(ctx, body.connection || {})
-        const reply = await run(cfg, 'PING')
-        const text = toText(reply).trim()
-        return json({ ok: /PONG/i.test(text), raw: text })
+        return json(await doPing(ctx, await withStoredPassword(ctx, body.connection || {})))
       } catch (error) { return failure(error, '连接测试失败。') }
     }))
 
@@ -227,48 +405,7 @@ export function apply(ctx) {
     register(route('info', ['POST'], async (request) => {
       try {
         const body = await readBody(request)
-        const cfg = await withStoredPassword(ctx, body.connection || {})
-        const raw = toText(await run(cfg, 'INFO'))
-        const fields = {}
-        let section = ''
-        for (const line of raw.split('\n')) {
-          const clean = line.replace(/\r$/, '')
-          if (!clean) continue
-          if (clean.startsWith('#')) { section = clean.replace(/^#+\s*/, '').trim(); continue }
-          const idx = clean.indexOf(':')
-          if (idx < 0) continue
-          const key = clean.slice(0, idx)
-          const value = clean.slice(idx + 1)
-          fields[key] = value
-          if (section) fields[section + '.' + key] = value
-        }
-        // Humanize uptime (seconds) into days/hours/minutes.
-        const uptimeSec = Number(fields.uptime_in_seconds || 0)
-        const days = Math.floor(uptimeSec / 86400)
-        const hours = Math.floor((uptimeSec % 86400) / 3600)
-        const minutes = Math.floor((uptimeSec % 3600) / 60)
-        const uptime = [days ? days + 'd' : '', hours ? hours + 'h' : '', minutes + 'm'].filter(Boolean).join(' ') || (uptimeSec + 's')
-        // Hit rate from keyspace hits/misses.
-        const hits = Number(fields.keyspace_hits || 0)
-        const misses = Number(fields.keyspace_misses || 0)
-        const total = hits + misses
-        const hitRate = total ? (hits / total * 100).toFixed(1) + '%' : '-'
-        const info = {
-          version: fields.redis_version || '-',
-          mode: fields.redis_mode || 'standalone',
-          os: fields.os || '-',
-          arch: fields.process_arch || '-',
-          processId: fields.process_id || '-',
-          port: fields.tcp_port || '-',
-          uptime, uptimeSec,
-          clients: fields.connected_clients || '-',
-          memoryUsed: fields.used_memory_human || '-',
-          memoryPeak: fields.used_memory_peak_human || '-',
-          keys: fields.db0 ? (fields.db0.match(/keys=(\d+)/) || [])[1] || '0' : '0',
-          totalCommands: fields.total_commands_processed || '-',
-          hittingRate: hitRate,
-        }
-        return json({ info })
+        return json({ info: await doInfo(ctx, await withStoredPassword(ctx, body.connection || {})) })
       } catch (error) { return failure(error, '无法读取服务器信息。') }
     }))
 
@@ -293,23 +430,7 @@ export function apply(ctx) {
       try {
         const body = await readBody(request)
         const cfg = await withStoredPassword(ctx, body.connection || {})
-        const pattern = typeof body.pattern === 'string' && body.pattern ? body.pattern : '*'
-        const client = await getClient(cfg)
-        const keys = []
-        let cursor = '0'
-        const limit = 10000
-        do {
-          let reply
-          try {
-            reply = await client.scan(cursor, 'MATCH', pattern, 'COUNT', 500)
-          } catch (error) { throw translateError(error) }
-          cursor = String(reply[0])
-          const batch = reply[1] || []
-          for (const k of batch) keys.push(toText(k))
-          if (keys.length >= limit) break
-        } while (cursor !== '0')
-        const unique = Array.from(new Set(keys)).sort()
-        return json({ keys: unique, total: unique.length, pattern })
+        return json(await doKeys(ctx, cfg, body.pattern))
       } catch (error) { return failure(error, '无法扫描键。') }
     }))
 
@@ -318,27 +439,7 @@ export function apply(ctx) {
       try {
         const body = await readBody(request)
         const cfg = await withStoredPassword(ctx, body.connection || {})
-        const key = body.key
-        if (typeof key !== 'string' || !key) throw new RedisError('缺少键名。')
-        const type = toText(await run(cfg, 'TYPE', key)).trim() || 'none'
-        if (type === 'none') return json({ key, type: 'none', value: null, ttl: -2 })
-        const ttl = Number(await run(cfg, 'TTL', key))
-        let value = null
-        if (type === 'string') {
-          value = toText(await run(cfg, 'GET', key))
-        } else if (type === 'hash') {
-          value = toPairs(await run(cfg, 'HGETALL', key))
-        } else if (type === 'list') {
-          value = toLines(await run(cfg, 'LRANGE', key, 0, 199))
-        } else if (type === 'set') {
-          value = toLines(await run(cfg, 'SMEMBERS', key))
-        } else if (type === 'zset') {
-          const raw = await run(cfg, 'ZRANGE', key, 0, 199, 'WITHSCORES')
-          value = toPairs(raw)
-        } else {
-          value = '(unsupported type)'
-        }
-        return json({ key, type, ttl, value })
+        return json(await doGet(ctx, cfg, body.key))
       } catch (error) { return failure(error, '无法读取键。') }
     }))
 
@@ -453,6 +554,31 @@ export function apply(ctx) {
       } catch (error) { return failure(error, '查询密码状态失败。') }
     }))
 
+    // --- Agent tools: read-only Redis operations -------------------------
+    const tools = ctx.tools
+    if (tools) {
+      const output = { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] }
+      const connParam = { type: 'string', description: 'Connection name or id. Omit to use the active connection.' }
+      const regTool = (name, description, parameters, execute) => {
+        try { const d = tools.register({ name, description, parameters, output, execute }); if (typeof d === 'function') disposers.push(d) }
+        catch (e) { console.warn(`[dsh-redis-client] tool ${name} rejected: ${(e && e.message) || e}`) }
+      }
+      regTool('redis_ping', 'Test a Redis connection with PING.', { connection: connParam },
+        async (args) => { try { return summarizeTool('ping', await doPing(ctx, await resolveConn(ctx, args.connection))) } catch (e) { return 'PING failed: ' + e.message } })
+      regTool('redis_info', 'Read Redis server INFO (version, uptime, memory, clients, hit rate).', { connection: connParam },
+        async (args) => { try { return summarizeTool('info', await doInfo(ctx, await resolveConn(ctx, args.connection))) } catch (e) { return 'INFO failed: ' + e.message } })
+      regTool('redis_keys', 'Scan Redis keys with a MATCH pattern (read-only).', {
+          connection: connParam,
+          pattern: { type: 'string', description: 'Glob pattern, e.g. "user:*". Defaults to "*".' },
+        },
+        async (args) => { try { return summarizeTool('keys', await doKeys(ctx, await resolveConn(ctx, args.connection), args.pattern)) } catch (e) { return 'SCAN failed: ' + e.message } })
+      regTool('redis_get', 'Read a Redis key: type, value and TTL (read-only). Supports string/hash/list/set/zset.', {
+          connection: connParam,
+          key: { type: 'string', required: true, description: 'The key to read.' },
+        },
+        async (args) => { try { return summarizeTool('get', await doGet(ctx, await resolveConn(ctx, args.connection), args.key)) } catch (e) { return 'GET failed: ' + e.message } })
+    }
+
     return () => {
       for (const client of pool.values()) {
         try { client.disconnect() } catch (_) {}
@@ -466,6 +592,35 @@ export function apply(ctx) {
       }
     }
   }, 'dsh-redis-client: routes')
+
+  // --- Slash commands: read-only, reuse the same shared operations --------
+  ctx.inject(['commands'], (cmdCtx) => {
+    const d = cmdCtx.commands.register({
+      name: 'redis',
+      description: 'Read-only Redis: /redis ping|info|keys [pattern]|get <key> [connection]',
+      input: { hint: '[ping|info|keys [pattern]|get <key>] [connection]',
+        syntax: 'ping | info | keys [pattern] | get <key>  (append a connection name/id to override active)' },
+      async handler(invocation) {
+        const raw = String(invocation.rawInput || '').trim()
+        const parts = raw.split(/\s+/).filter(Boolean)
+        const op = (parts.shift() || '').toLowerCase()
+        const read = async (fn) => {
+          try { const cfg = await resolveConn(ctx, parts.join(' ')); return { kind: 'success', text: await fn(cfg) } }
+          catch (e) { return { kind: 'error', text: e.message } }
+        }
+        if (op === 'ping') return read(async (cfg) => summarizeTool('ping', await doPing(ctx, cfg)))
+        if (op === 'info') return read(async (cfg) => summarizeTool('info', await doInfo(ctx, cfg)))
+        if (op === 'keys') return read(async (cfg) => summarizeTool('keys', await doKeys(ctx, cfg, parts.shift())))
+        if (op === 'get') {
+          const key = parts.shift()
+          if (!key) return { kind: 'error', text: '用法：/redis get <key> [connection]' }
+          return read(async (cfg) => summarizeTool('get', await doGet(ctx, cfg, key)))
+        }
+        return { kind: 'error', text: '用法：/redis ping|info|keys [pattern]|get <key> [connection]' }
+      },
+    })
+    return () => { try { d?.() } catch (_) {} }
+  })
 }
 
 // Pretty-print a Redis reply for the command console.

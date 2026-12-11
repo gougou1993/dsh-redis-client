@@ -15,10 +15,10 @@
 |---|---|
 | 插件框架 | DSH Cordis bundle（`cordis.patch.yml` 插入 Loader 行） |
 | 模块格式 | ESM（`"type": "module"`） |
-| Host 半部 | ESM `apply(ctx)`，通过 `ctx.connection.fetch.register` 注册 7 条 API 路由 |
+| Host 半部 | ESM `apply(ctx)`，通过 `ctx.connection.fetch.register` 注册 API 路由，注册 4 个 Agent Tool 与 1 个斜杠命令 |
 | Client 半部 | `window.__ModuleLoader__` 注册，React 无 JSX（`React.createElement`） |
 | Redis 交互 | 使用 `ioredis`（纯 JavaScript RESP 客户端）；按 `host:port:db:user` 复用连接，命令直连发送，不启动任何外部进程 |
-| 连接配置 | 保存在浏览器 `localStorage`（`dsh-redis-client.connections.v1` / `dsh-redis-client.active.v1`），Host 侧不持久化 |
+| 连接配置 | 保存在宿主端 JSON 文件 `harness/storages/dsh-redis-client.json`，Client 通过 `/api` 读写；升级时自动迁移旧 localStorage 数据。密码仍在 DSH 凭证库 |
 | UI 样式 | 组件内注入 `<style>`，使用 DSH 主题 token |
 | 国际化 | `ctx.locale.register` / `bind`，中英双语（zh / en）字典 |
 
@@ -30,7 +30,7 @@
 - **分组管理**：连接按分组折叠展示（每组显示数量）；分组名为空归入「未分组」；表单提供已有分组名可选，并有「全部折叠 / 全部展开」快捷操作
 - 通过 PING 测试连接，结果内联显示——**成功绿色、失败红色**，便于快速判断
 - 连接操作按钮两两一行：第一行「新建 / 测试连接」，第二行「导出 / 导入」
-- 连接配置保存在 localStorage，刷新不丢失
+- 连接配置由宿主端保存到 JSON 文件，刷新 / 重启不丢失；面板与 Agent 工具共用同一份数据
 - **密码存储**：密码保存在 DSH 凭证库（`$DSH_HOME/.credentials.yaml`），不写入浏览器 `localStorage`，也不回显到界面；连接本身只带 `hasPassword` 标记
 - **导出**：将所有连接下载为 JSON 文件（`redis-connections.json`），**默认不含密码**，适合分享给他人在各自环境填写密码后使用
 - **删除连接会同时删除其密码**；若凭证库清理失败则中止删除并报错，不会留下孤立密码
@@ -102,3 +102,37 @@ dsh-redis-client/
 
 ## 发布（GitHub Actions）
 推送版本 tag（如 `v1.2.7`）时自动读取 `package.json` 版本，若 npm 上不存在则发布到 npm（`npm publish --access public`）并用该 tag 创建 GitHub Release（自动生成 Release Notes，附带 `npm pack` 生成的 .tgz 离线安装包）。已发布版本跳过，避免重复。需在仓库 Secrets 配置 `NPM_TOKEN`；`GITHUB_TOKEN` 由 Actions 自动提供。
+
+
+## Agent 工具与命令（只读）
+
+连接配置存于宿主端 JSON 文件（`harness/storages/dsh-redis-client.json`），面板、Agent Tool、斜杠命令共用同一份；密码始终在 DSH 凭证库，不进入工具参数或数据文件。
+
+### Agent Tool（对话中自动调用）
+
+自然语言表达即可，模型自动调用；也可点名工具。
+
+| 工具名 | 作用 | 参数 |
+| --- | --- | --- |
+| `redis_ping` | 测试连接（PING） | `connection`（可选：连接名或 id，省略用激活连接）|
+| `redis_info` | 读取服务器信息（版本/运行时间/内存/客户端/命中率）| 同上 |
+| `redis_keys` | 扫描键（只读） | `connection`（可选）、`pattern`（可选，glob 如 `user:*`，默认 `*`）|
+| `redis_get` | 读取键值与 TTL（只读，支持 string/hash/list/set/zset）| `connection`（可选）、`key`（必填）|
+
+示例对话：
+- `用 redis_keys 查一下本地连接里所有 user:* 的 key`
+- `读一下键 session:123 的值和过期时间`
+
+> 工具在插件激活时注册；若当前会话看不到，请新开会话再试。
+
+### 斜杠命令（手动输入）
+
+| 命令 | 作用 |
+| --- | --- |
+| `/redis ping` | 测试连接 |
+| `/redis info` | 服务器信息 |
+| `/redis keys [pattern]` | 扫描键 |
+| `/redis get <key>` | 读取键值 |
+
+末尾可追加连接名/id 覆盖激活连接，如 `/redis keys user:* 本地`。
+仅提供只读操作；删除 key、任意命令等破坏性操作不做成工具/命令。

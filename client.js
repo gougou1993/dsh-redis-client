@@ -15,8 +15,6 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'redis-client'
     const STYLE_ID = 'dsh-redis-client/css'
     const API = '/api/dsh-redis-client'
-    const CONN_KEY = 'dsh-redis-client.connections.v1'
-    const ACTIVE_KEY = 'dsh-redis-client.active.v1'
 
     const zh = {
       title: 'Redis 客户端', subtitle: '管理 Redis 连接，浏览键与值。',
@@ -65,16 +63,16 @@ window.__ModuleLoader__.load({
     let t = (key) => (zh[key] || key)
     const fmt = (s, v) => String(s || '').replace(/\{(\w+)\}/g, (_, k) => (v && v[k] != null ? v[k] : ''))
 
-    function readConns() {
+    // Connections live on the Host (single source of truth for UI + agent tools).
+    async function loadConns() {
       try {
-        const raw = window.localStorage.getItem(CONN_KEY)
-        const p = raw ? JSON.parse(raw) : []
-        return Array.isArray(p) ? p : []
-      } catch (_) { return [] }
+        const d = await api('/connections', {})
+        return { conns: Array.isArray(d.connections) ? d.connections : [], activeId: typeof d.activeId === 'string' ? d.activeId : '' }
+      } catch (_) { return { conns: [], activeId: '' } }
     }
-    function writeConns(c) { try { window.localStorage.setItem(CONN_KEY, JSON.stringify(c)) } catch (_) {} }
-    function readActive() { try { return window.localStorage.getItem(ACTIVE_KEY) || '' } catch (_) { return '' } }
-    function writeActive(id) { try { window.localStorage.setItem(ACTIVE_KEY, id) } catch (_) {} }
+    function writeConns(c, activeId) {
+      api('/connections', { connections: c, activeId }).catch(() => {})
+    }
     function makeId() { return 'c-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7) }
 
     async function api(path, body) {
@@ -105,8 +103,9 @@ window.__ModuleLoader__.load({
 
     function RedisPanel({ ctx }) {
       const fileRef = useRef(null)
-      const [conns, setConns] = useState(readConns)
-      const [activeId, setActiveId] = useState(readActive)
+      const [conns, setConns] = useState([])
+      const [activeId, setActiveId] = useState('')
+      const [dataReady, setDataReady] = useState(false)
       const [editing, setEditing] = useState(null)
       const [formCollapsed, setFormCollapsed] = useState(false)
       const [sideCollapsed, setSideCollapsed] = useState(false)
@@ -144,8 +143,19 @@ window.__ModuleLoader__.load({
 
       const connCfg = active ? { id: active.id, host: active.host, port: active.port, username: active.username, db: active.db, hasPassword: Boolean(active.hasPassword) } : null
 
-      useEffect(() => { writeConns(conns) }, [conns])
-      useEffect(() => { writeActive(activeId) }, [activeId])
+      // Load connections from Host once on mount.
+      useEffect(() => {
+        let alive = true
+        loadConns().then(({ conns: c, activeId: a }) => {
+          if (!alive) return
+          setConns(c); setActiveId(a); setDataReady(true)
+        }).catch(() => { if (alive) setDataReady(true) })
+        return () => { alive = false }
+      }, [])
+      useEffect(() => {
+        if (!dataReady) return
+        writeConns(conns, activeId)
+      }, [conns, activeId, dataReady])
 
       // One-time migration: older versions kept the plaintext password in localStorage.
       // Move any such value into the Host credential store, then drop it locally.

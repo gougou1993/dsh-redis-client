@@ -18,7 +18,7 @@ A Redis management plugin for DSH (DeepSeek Harness). It provides a left-sidebar
 | Host half | ESM `apply(ctx)`, registers 7 API routes via `ctx.connection.fetch.register` |
 | Client half | `window.__ModuleLoader__` registration, React without JSX (`React.createElement`) |
 | Redis interaction | `ioredis` (pure JavaScript RESP client); one pooled connection per `host:port:db:user`, commands sent over the wire without spawning any external process |
-| Connection config | Stored in browser `localStorage` (`dsh-redis-client.connections.v1`, `dsh-redis-client.active.v1`); nothing persisted on the Host |
+| Connection config | Host JSON file `harness/storages/dsh-redis-client.json`; Client reads/writes via `/api`; legacy localStorage data migrated on upgrade; passwords in DSH credential store |
 | UI styling | Injected `<style>` using DSH theme tokens |
 | Internationalization | `ctx.locale.register` / `bind`, zh / en dictionaries |
 
@@ -30,7 +30,7 @@ A Redis management plugin for DSH (DeepSeek Harness). It provides a left-sidebar
 - **Grouping**: connections are listed under collapsible group headers (count shown per group); a blank group renders as "Ungrouped"; the form offers existing group names for reuse, and a control collapses/expands all groups at once
 - Test connection via PING; the result is shown inline — **green for success, red for failure** — for quick scanning
 - Connection actions are laid out two per row: New/Test on the first row, Export/Import on the second
-- Connections persist in localStorage across refreshes
+- Connections persist in the Host JSON file across refreshes/restarts; shared with agent tools
 - **Password storage**: passwords are stored in the DSH credential store (`$DSH_HOME/.credentials.yaml`), never in browser `localStorage` and never returned to the UI; connections only carry a `hasPassword` flag
 - **Export**: download all connections as a JSON file (`redis-connections.json`); **passwords are excluded by default**, so shared files are safe to hand to others who will supply their own password
 - **Deleting a connection also deletes its stored password**; if the credential store cannot be cleared the delete is aborted with an error, so no orphaned secret is left behind
@@ -102,3 +102,36 @@ dsh-redis-client/
 
 ## Publishing (GitHub Actions)
 Pushing a version tag (e.g. `v1.2.7`) reads the version from `package.json`; if not yet on npm it publishes with `npm publish --access public` and creates a GitHub Release from that tag (auto-generated notes, with a `.tgz` tarball from `npm pack`). Already-published versions are skipped. Requires a repo Secret `NPM_TOKEN`; `GITHUB_TOKEN` is provided automatically.
+
+
+## Agent tools & commands (read-only)
+
+Connections live in a Host JSON file (`harness/storages/dsh-redis-client.json`), shared by the panel, agent tools and slash commands. Passwords always stay in the DSH credential store — never in tool arguments or the data file.
+
+### Agent tools (called automatically in chat)
+
+Just describe what you want; the model calls the right tool. You can also name it explicitly.
+
+| Tool | Purpose | Parameters |
+| --- | --- | --- |
+| `redis_ping` | Test a connection (PING) | `connection` (optional: name or id; omit to use active) |
+| `redis_info` | Server info (version, uptime, memory, clients, hit rate) | same as above |
+| `redis_keys` | Scan keys (read-only) | `connection` (optional), `pattern` (optional glob like `user:*`, default `*`) |
+| `redis_get` | Read a key's value and TTL (read-only; string/hash/list/set/zset) | `connection` (optional), `key` (required) |
+
+Example prompts:
+- `Use redis_keys to list all user:* keys on the local connection`
+- `Read the value and TTL of key session:123`
+
+> Tools register at plugin activation; start a new session if the current one cannot see them.
+
+### Slash commands (typed by the user)
+
+| Command | Purpose |
+| --- | --- |
+| `/redis ping` | Test connection |
+| `/redis info` | Server info |
+| `/redis keys [pattern]` | Scan keys |
+| `/redis get <key>` | Read a key's value |
+
+Append a connection name/id at the end to override the active one, e.g. `/redis keys user:* local`. Only read-only operations; destructive commands are not exposed.
