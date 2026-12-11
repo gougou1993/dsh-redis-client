@@ -604,13 +604,19 @@ export function apply(ctx) {
         const raw = String(invocation.rawInput || '').trim()
         const parts = raw.split(/\s+/).filter(Boolean)
         const op = (parts.shift() || '').toLowerCase()
+        // connectionName is taken from the remaining parts up front so that
+        // per-command params (pattern/key) never leak into connection lookup.
         const read = async (fn) => {
-          try { const cfg = await resolveConn(ctx, parts.join(' ')); return { kind: 'success', text: await fn(cfg) } }
+          const connectionName = parts.join(' ')
+          try { const cfg = await resolveConn(ctx, connectionName); return { kind: 'success', text: await fn(cfg) } }
           catch (e) { return { kind: 'error', text: e.message } }
         }
         if (op === 'ping') return read(async (cfg) => summarizeTool('ping', await doPing(ctx, cfg)))
         if (op === 'info') return read(async (cfg) => summarizeTool('info', await doInfo(ctx, cfg)))
-        if (op === 'keys') return read(async (cfg) => summarizeTool('keys', await doKeys(ctx, cfg, parts.shift())))
+        if (op === 'keys') {
+          const pattern = parts.shift() || '*'
+          return read(async (cfg) => summarizeTool('keys', await doKeys(ctx, cfg, pattern)))
+        }
         if (op === 'get') {
           const key = parts.shift()
           if (!key) return { kind: 'error', text: '用法：/redis get <key> [connection]' }
